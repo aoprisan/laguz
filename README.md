@@ -19,15 +19,28 @@ def urgent := Q.score  #v["Can wait", "This week", "Today"] "How urgent is this?
 def refund := Q.noul   "Does the message ask for a refund?"
 
 def main : IO Unit := do
-  let client ← Client.fromEnv            -- TYPESAFE_API_KEY, TYPESAFE_BASE_URL
-  let r ← client.systemOne "I was charged twice. Please refund the extra charge."
-            [("tone", tone), ("urgency", urgent), ("refund", refund)]
+  let client ← Client.fromEnv            -- TYPESAFE_API_KEY, TYPESAFE_BASE_URL, TYPESAFE_MODEL
+  let r ← IO.ofExcept <| ← client.systemOne
+    "I was charged twice. Please refund the extra charge."
+    (questions! { tone := tone, urgency := urgent, refund := refund })
   IO.println s!"tone    = {r.get "tone" |>.choice.val}"     -- : {s // s ∈ ["angry","calm","excited"]}
-  IO.println s!"urgency = {r.get "urgency" |>.score}"       -- expected value over Fin 3
+  IO.println s!"urgency = {r.get "urgency" |>.score}"       -- expected value over 3 levels
   IO.println s!"refund  = {r.get "refund" |>.noul}"         -- probability of true
 ```
 
-*(The snippet shows the target API. See `docs/design.md`.)*
+This is `examples/Triage.lean`. What the types buy you:
+
+- `r.get "tone"` has type `ChoiceAnswer ["angry", "calm", "excited"]`, computed from the request.
+  `r.get "tome"` does not compile.
+- `Q.choice ["a", "a"] "..."` and `Q.score #v[] "..."` do not compile either: 1 to 255 distinct
+  options and 1 to 10 levels are checked by `decide`.
+- If the server answers with an option you did not ask for, you get `Error.decode`, not a bad value.
+
+For lists that only exist at runtime there are checked constructors (`Q.choice?`, `Q.score?`,
+`Questions.ofList`, `Client.systemOne?`) that return `Error.invariant` instead of failing to
+compile. `Laguz.Raw` and `Client.systemOneRaw` are the untyped layer underneath.
+
+Calls return `IO (Except Error α)`. `IO.ofExcept` turns that into a plain `IO` action that throws.
 
 ## Status
 
@@ -38,7 +51,8 @@ Pre-alpha, unofficial, community. The official SDKs are Python and TypeScript.
 ```sh
 just build
 just test          # offline: uses the mock transport
-just example       # live: needs TYPESAFE_API_KEY
+just check         # build + test + lint
+just live          # runs the example against the real API, only if TYPESAFE_API_KEY is set
 ```
 
 Requires `elan`. The HTTP transport shells out to `curl` (see `docs/design.md`, "Transport").

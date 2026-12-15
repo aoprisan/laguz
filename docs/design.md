@@ -137,3 +137,32 @@ Don't sink days into proofs. They are garnish, not the product.
   and the sans-I/O protocol layer (`Std.Http.Server`, `Std.Http.Protocol.H1`, `Std.Http.Transport`),
   but no client module and no TLS anywhere in `Std`. The API is HTTPS-only, so there is no
   `Transport.std`. `Transport.curl` is the default and only real transport. Re-check on toolchain bumps.
+- **Question lists (M3):** a list literal cannot hold questions of different types, so the request
+  is written `questions! { tone := toneQ, urgency := urgencyQ }` (a macro over `Questions.cons`)
+  instead of the `[("tone", tone), ...]` sketched in the first README.
+- **`Q.choice` takes names (M3):** the constructor is `Q.choice (opts : List String) instructions
+  (descriptions := [])`, so its type is `Q (.choice opts)` with the literal list in it.
+  `Q.choiceWith` takes `(name, description)` pairs and has the type `Q (.choice (opts.map Prod.fst))`
+  from the first sketch. That index is equal to the list of names only up to computation: `decide`
+  and field access still work, but a numeral cannot be used as a `Fin` index into it
+  (`probAt ⟨2, by decide⟩` instead of `probAt 2`). `prob "name"` is unaffected.
+- **`Answers.get` (M3):** the result type is `Answer (ss.spec name)` where `Named.spec` is a plain
+  lookup that falls back to `Spec.noul`. The membership proof (found by `decide`) makes the fallback
+  unreachable. This keeps the type computable by `whnf`, which is what makes `(r.get "tone").choice`
+  elaborate.
+- **Choice probabilities (M3):** stored as `Vector Float opts.length` in option order rather than a
+  function `opts → Float`. `ChoiceAnswer.prob`, `probAt` and `probabilities` read it.
+- **Strict decoding (M3):** a `choice` answer must have a probability for exactly the options asked
+  and a `score` answer for exactly levels `0` to `n - 1`. Only `noul` is range-checked (`[0, 1]`).
+  Answers to questions that were not asked are ignored. The `legend` of a score answer is not kept
+  in the typed layer, since it repeats the request.
+- **Timeout and transport (M2, M4):** `Transport` keeps the two-function shape. The timeout is an
+  argument of `Transport.curl`, and `Config.transport` is an `Option`: `none` means
+  `Transport.curl timeoutS`. curl's argv is the constant `-q -sS -K -`; URL, headers and body all
+  go through the stdin config.
+- **Return types (M4):** calls return `IO (Except Error α)`. There is no separate `ExceptT` layer:
+  `IO.ofExcept` covers the throwing style and `ExceptT.mk` wraps a call when it is wanted.
+  `Client.fromEnv` throws on a missing key, as sketched; `Client.fromEnv?` returns the `Except`.
+- **Not verified against the live API (M4):** no key and no network route to the API were available
+  while 0.1.0 was built, so everything is tested against the examples in `api-contract.md` only.
+  Run `just live` before relying on it.

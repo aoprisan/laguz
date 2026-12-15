@@ -315,6 +315,107 @@ def typedTests : TestM Unit := do
     check "typed: ofList index" (ss == [("pick", .choice ["x", "y"]), ("refund", .noul)])
     check "typed: ofList wire form" (qs.toRaw.map Prod.fst == ["pick", "refund"])
 
+/-! ## M4: client -/
+
+/-- A transport that records what it was asked and answers with a fixed status and body. -/
+def recorder (status : Nat) (body : String) :
+    IO (Transport × IO.Ref (List (String × List (String × String) × String))) := do
+  let log ← IO.mkRef []
+  let t : Transport :=
+    { post := fun url hs b => do log.modify (· ++ [(url, hs, b)]); pure (.ok (status, body)),
+      get := fun url hs => do log.modify (· ++ [(url, hs, "")]); pure (.ok (status, body)) }
+  return (t, log)
+
+def clientWith (t : Transport) (longContext := false) : Client :=
+  { config := { apiKey := secretKey, baseUrl := "https://api.test", transport := some t,
+                longContext } }
+
+def clientTests : TestM Unit := do
+  let state : Json :=
+    "I was charged twice for my subscription this month. Please refund the extra charge."
+  let (t, log) ← recorder 200 (← fixture "response.json")
+  match ← (clientWith t).systemOne state triage with
+  | .error e => check "client: systemOne decodes" false (toString e)
+  | .ok r =>
+    check "client: systemOne answers"
+      ((r.get "tone").choice.val == "calm" && approx (r.get "urgency").score 1.7)
+  match ← log.get with
+  | [(url, hs, body)] =>
+    check "client: systemOne URL" (url == "https://api.test/v1/systemone")
+    check "client: bearer header" (hs.lookup "Authorization" == some s!"Bearer {secretKey}")
+    check "client: JSON content type" (hs.lookup "Content-Type" == some "application/json")
+    check "client: no long-context header by default"
+      (hs.lookup "TypeSafe-Danger-Zone-Long-Context" == none)
+    check "client: body is the fixture request"
+      ((Json.parse body).toOption == some (← fixtureJson "request.json"))
+  | calls => check "client: exactly one request" false s!"{calls.length} requests"
+  -- long context
+  let (t, log) ← recorder 200 (← fixture "response.json")
+  discard <| (clientWith t (longContext := true)).systemOne state triage
+  check "client: long-context header"
+    (((← log.get).head?.bind fun (_, hs, _) => hs.lookup "TypeSafe-Danger-Zone-Long-Context")
+      == some "true")
+  -- errors
+  let failing (status : Nat) (body : String) : IO (Except Error (Response _)) :=
+    (clientWith (Transport.mock fun _ _ => (status, body))).systemOne state triage
+  check "client: 400 is badRequest"
+    (match ← failing 400 (← fixture "error-400.json") with
+      | .error (.badRequest _) => true | _ => false)
+  check "client: 422 is validation"
+    (match ← failing 422 (← fixture "error-422.json") with
+      | .error (.validation items) => items.size == 2 | _ => false)
+  check "client: 401 keeps status and body"
+    (match ← failing 401 "{\"error\":\"unauthorized\"}" with
+      | .error (.http 401 body) => body == "{\"error\":\"unauthorized\"}" | _ => false)
+  check "client: a 200 that is not JSON is a decode error"
+    (match ← failing 200 "<html>" with | .error (.decode _ _) => true | _ => false)
+  let down : Transport :=
+    { post := fun _ _ _ => pure (.error (.transport "connection refused")),
+      get := fun _ _ => pure (.error (.transport "connection refused")) }
+  match ← (clientWith down).systemOne state triage with
+  | .error e =>
+    check "client: transport errors pass through" (e == .transport "connection refused")
+    check "client: error text has no key" (((toString e).splitOn secretKey).length == 1)
+  | .ok _ => check "client: transport errors pass through" false
+  -- runtime-checked variant
+  let dup := questions! { a := refundQ, a := refundQ }
+  let (t, log) ← recorder 200 "{}"
+  check "client: systemOne? rejects duplicate names"
+    (match ← (clientWith t).systemOne? state dup with | .error (.invariant _) => true | _ => false)
+  check "client: systemOne? rejects an empty question list"
+    (match ← (clientWith t).systemOne? state Questions.nil with
+      | .error (.invariant _) => true | _ => false)
+  check "client: rejected requests are never sent" ((← log.get).isEmpty)
+  let (t, _) ← recorder 200 (← fixture "response.json")
+  check "client: systemOne? accepts a valid list"
+    ((← (clientWith t).systemOne? state triage).toOption.isSome)
+  -- raw call
+  let (t, log) ← recorder 200 (← fixture "response.json")
+  match ← (clientWith t).systemOneRaw state exampleRequest.questions (model := some "jev-next") with
+  | .ok raw => check "client: systemOneRaw answers" (raw.answers.length == 2)
+  | .error e => check "client: systemOneRaw decodes" false (toString e)
+  check "client: systemOneRaw model override"
+    (((← log.get).head?.map fun (_, _, b) => (b.splitOn "\"model\":\"jev-next\"").length > 1)
+      == some true)
+  -- models
+  let models (body : String) : IO (Option (Array String)) := do
+    let (t, _) ← recorder 200 body
+    return (← (clientWith t).models).toOption
+  check "client: models as strings" ((← models "[\"jev-latest\",\"jev-1\"]") == some #["jev-latest", "jev-1"])
+  check "client: models under data with ids"
+    ((← models "{\"object\":\"list\",\"data\":[{\"id\":\"jev-latest\"},{\"id\":\"jev-1\"}]}")
+      == some #["jev-latest", "jev-1"])
+  check "client: models under models with names"
+    ((← models "{\"models\":[{\"name\":\"jev-latest\"}]}") == some #["jev-latest"])
+  check "client: models with an unknown shape" ((← models "{\"count\":2}") == none)
+  let (t, log) ← recorder 200 "[]"
+  discard <| (clientWith t).models
+  check "client: models URL"
+    (((← log.get).head?.map fun (url, _, _) => url) == some "https://api.test/v1/models")
+  check "client: models error"
+    (match ← (clientWith (Transport.mock fun _ _ => (500, "boom"))).models with
+      | .error (.http 500 "boom") => true | _ => false)
+
 def main : IO UInt32 := do
   let tests : TestM Unit := do
     rawTests
@@ -322,6 +423,7 @@ def main : IO UInt32 := do
     transportTests
     curlTests
     typedTests
+    clientTests
   let ((), t) ← tests.run {}
   IO.println s!"laguz tests: {t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1

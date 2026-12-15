@@ -1,3 +1,4 @@
+import Laguz.Client
 import Laguz.Decode
 import Laguz.Error
 import Laguz.Questions

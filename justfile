@@ -1,7 +1,7 @@
 default: check
 
 build:
-    lake build
+    lake build Laguz triage
 
 test:
     lake build tests && lake exe tests

@@ -1,5 +1,9 @@
 # laguz
 
+[![CI](https://github.com/aoprisan/laguz/actions/workflows/ci.yml/badge.svg)](https://github.com/aoprisan/laguz/actions/workflows/ci.yml)
+[![Lean](https://img.shields.io/badge/Lean-v4.37.0-blue)](lean-toolchain)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](#license)
+
 A Lean 4 client for [TypeSafe](https://typesafe.ai)'s System One API and its model, **Jev**.
 
 > ᛚ *Laguz*: the rune for water, or lake. Lean builds with Lake, and Jev answers with probabilities,
@@ -44,7 +48,10 @@ Calls return `IO (Except Error α)`. `IO.ofExcept` turns that into a plain `IO` 
 
 ## Status
 
-Pre-alpha, unofficial, community. The official SDKs are Python and TypeScript.
+Pre-alpha (0.1.0), unofficial, community. The official SDKs are Python and TypeScript.
+
+0.1.0 is tested offline against the examples in `docs/api-contract.md`. It has not been run against
+the live API yet. Images (`assets`, `box`) are out of scope for 0.1.
 
 ## Build
 

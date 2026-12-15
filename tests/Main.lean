@@ -377,6 +377,26 @@ def clientTests : TestM Unit := do
     check "client: transport errors pass through" (e == .transport "connection refused")
     check "client: error text has no key" (((toString e).splitOn secretKey).length == 1)
   | .ok _ => check "client: transport errors pass through" false
+  -- one retry by default, on transport failures, 429 and 5xx only
+  let flaky (failure : Except Error (Nat × String)) : IO (Transport × IO.Ref Nat) := do
+    let calls ← IO.mkRef 0
+    let body ← fixture "response.json"
+    let answer : IO (Except Error (Nat × String)) := do
+      calls.modify (· + 1)
+      return if (← calls.get) == 1 then failure else .ok (200, body)
+    return ({ post := fun _ _ _ => answer, get := fun _ _ => answer }, calls)
+  let (t, calls) ← flaky (.ok (503, "busy"))
+  check "client: a 503 is retried" ((← (clientWith t).systemOne state triage).toOption.isSome)
+  check "client: the retry is a second request" ((← calls.get) == 2)
+  let (t, _) ← flaky (.error (.transport "reset"))
+  check "client: a transport failure is retried"
+    ((← (clientWith t).systemOne state triage).toOption.isSome)
+  let (t, calls) ← flaky (.ok (400, "{\"detail\":\"no\"}"))
+  check "client: a 400 is not retried"
+    ((← (clientWith t).systemOne state triage).toOption.isNone && (← calls.get) == 1)
+  let (t, calls) ← recorder 500 "boom"
+  discard <| (clientWith t).systemOne state triage
+  check "client: retries are bounded" ((← calls.get).length == 2)
   -- runtime-checked variant
   let dup := questions! { a := refundQ, a := refundQ }
   let (t, log) ← recorder 200 "{}"

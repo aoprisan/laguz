@@ -29,6 +29,9 @@ structure Config where
   model : String := "jev-latest"
   /-- Timeout for one request, in seconds. Used by the default curl transport. -/
   timeoutS : Nat := 30
+  /-- How many times to try again after a transport failure, a `429` or a `5xx`. There is no
+  backoff. -/
+  retries : Nat := 1
   /-- Send `TypeSafe-Danger-Zone-Long-Context: true`. -/
   longContext : Bool := false
   /-- The transport. `none` means `Transport.curl timeoutS`. -/
@@ -82,6 +85,18 @@ def headers (c : Client) : List (String × String) :=
 
 private def ok (status : Nat) : Bool := 200 ≤ status ∧ status < 300
 
+/-- Run `request`, trying again up to `retries` times while it fails in a way worth retrying. -/
+private def withRetry (retries : Nat) (request : IO (Except Error (Nat × String))) :
+    IO (Except Error (Nat × String)) := do
+  let result ← request
+  let again := match result with
+    | .error (.transport _) => true
+    | .ok (status, _) => status == 429 || status ≥ 500
+    | _ => false
+  match retries with
+  | n + 1 => if again then withRetry n request else return result
+  | 0 => return result
+
 /--
 `POST /v1/systemone` on the untyped layer: the questions are whatever `questions` holds, and the
 answers come back unchecked. `model` defaults to the configured one.
@@ -89,7 +104,8 @@ answers come back unchecked. `model` defaults to the configured one.
 def systemOneRaw (c : Client) (state : Json) (questions : List (String × Raw.Question))
     (model : Option String := none) : IO (Except Error Raw.Response) := do
   let req : Raw.Request := { model := model.getD c.config.model, state, questions }
-  match ← c.transport.post s!"{c.config.baseUrl}/v1/systemone" c.headers req.toJson.compress with
+  let send := c.transport.post s!"{c.config.baseUrl}/v1/systemone" c.headers req.toJson.compress
+  match ← withRetry c.config.retries send with
   | .error e => return .error e
   | .ok (status, body) =>
     if ok status then return Raw.Response.parse body
@@ -140,7 +156,7 @@ def decodeModels (j : Json) : Except Error (Array String) := do
 
 /-- `GET /v1/models`: the model names. -/
 def models (c : Client) : IO (Except Error (Array String)) := do
-  match ← c.transport.get s!"{c.config.baseUrl}/v1/models" c.headers with
+  match ← withRetry c.config.retries (c.transport.get s!"{c.config.baseUrl}/v1/models" c.headers) with
   | .error e => return .error e
   | .ok (status, body) =>
     if ok status then

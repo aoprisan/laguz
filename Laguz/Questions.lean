@@ -67,7 +67,9 @@ def Questions.ofList : List (String × SomeQ) → (ss : Named) × Questions ss
 
 /-- One `name := question` entry of `questions! { ... }`. -/
 declare_syntax_cat laguzQuestion
+/-- A question named by an identifier: `tone := toneQ`. -/
 syntax ident " := " term : laguzQuestion
+/-- A question named by a string literal: `"is-refund" := q`. -/
 syntax str " := " term : laguzQuestion
 
 /--

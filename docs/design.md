@@ -166,3 +166,5 @@ Don't sink days into proofs. They are garnish, not the product.
 - **Not verified against the live API (M4):** no key and no network route to the API were available
   while 0.1.0 was built, so everything is tested against the examples in `api-contract.md` only.
   Run `just live` before relying on it.
+- **Retry (M5):** the "simple retry" is `Config.retries` (default 1): one more attempt after a
+  transport failure, a `429` or a `5xx`, with no backoff. Other statuses are never retried.

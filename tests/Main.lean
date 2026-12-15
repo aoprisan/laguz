@@ -181,12 +181,147 @@ def curlTests : TestM Unit := do
     check "curl: connection failure is Error.transport" ((msg.splitOn "curl exited").length > 1) msg
   | _ => check "curl: connection failure is Error.transport" false
 
+/-! ## M3: typed layer -/
+
+def toneQ := Q.choiceWith
+  [("angry", "An upset or hostile message"),
+   ("calm", "A neutral or polite message"),
+   ("excited", "An enthusiastic or eager message")]
+  "What is the tone of this message?"
+def urgencyQ := Q.score #v["Can wait", "Needs attention this week", "Needs attention today"]
+  "How urgent is this message?"
+def refundQ := Q.noul "Does the message ask for a refund?"
+
+def triage := questions! { tone := toneQ, urgency := urgencyQ }
+
+/-- Send `qs` through `t` and decode against the same index, like the client does. -/
+def ask {ss : Named} (t : Transport) (qs : Questions ss) : IO (Except Error (Response ss)) := do
+  let req : Raw.Request := { model := "jev-latest", state := "s", questions := qs.toRaw }
+  match ← t.post "mock://v1/systemone" [] req.toJson.compress with
+  | .error e => return .error e
+  | .ok (200, body) => return Response.parse ss body
+  | .ok (status, body) => return .error (Error.ofHttp status body)
+
+/-- Typed answers to the wire form and back. -/
+def viaRaw {ss : Named} (as : Answers ss) : Except Error (Answers ss) :=
+  Answers.ofRaw ss as.toRaw
+
+def isDecodeAt {α : Type} (path : List String) : Except Error α → Bool
+  | .error (.decode p _) => p == path
+  | _ => false
+
+def typedTests : TestM Unit := do
+  -- the typed request is the fixture request
+  let req : Raw.Request :=
+    { model := "jev-latest",
+      state := "I was charged twice for my subscription this month. Please refund the extra charge.",
+      questions := triage.toRaw }
+  check "typed: request encodes to the fixture" (req.toJson == (← fixtureJson "request.json"))
+  -- the fixture response decodes into typed answers
+  let body ← fixture "response.json"
+  let seen ← IO.mkRef ""
+  let t : Transport :=
+    { post := fun _ _ b => do seen.set b; pure (.ok (200, body)),
+      get := fun _ _ => pure (.ok (200, body)) }
+  match ← ask t triage with
+  | .error e => check "typed: fixture response decodes" false (toString e)
+  | .ok r =>
+    check "typed: model and usage" (r.model == "jev-latest" && r.usage.inputTokens == 120)
+    -- `.choice` is a subtype of the options; `.val` forgets the proof
+    let tone : { s : String // s ∈ ["angry", "calm", "excited"] } := (r.get "tone").choice
+    check "typed: tone choice" (tone.val == "calm")
+    check "typed: tone confidence" (approx (r.get "tone").confidence 0.7)
+    check "typed: tone prob by name" (approx ((r.get "tone").prob "angry") 0.15)
+    check "typed: tone probabilities are in option order"
+      ((r.get "tone").probabilities.map Prod.fst == ["angry", "calm", "excited"]
+        && approx ((r.get "tone").probAt ⟨2, by decide⟩) 0.05)
+    check "typed: urgency score" (approx (r.get "urgency").score 1.7)
+    check "typed: urgency prob by level" (approx ((r.get "urgency").prob 2) 0.8)
+    -- typed → raw → typed
+    match viaRaw r.answers with
+    | .ok again =>
+      check "typed: answers round-trip through Raw"
+        ((again.get "tone").choice.val == "calm" && approx (again.get "urgency").score 1.7
+          && approx ((again.get "urgency").prob 0) 0.1)
+    | .error e => check "typed: answers round-trip through Raw" false (toString e)
+  check "typed: mock saw the encoded questions" (((← seen.get).splitOn "\"urgency\"").length > 1)
+  -- mismatches
+  let answering (answers : String) : Transport :=
+    Transport.mock fun _ _ => (200, "{\"model\":\"m\",\"answers\":" ++ answers ++ "}")
+  let toneOnly := questions! { tone := toneQ }
+  check "typed: a choice outside the options is a decode error"
+    (isDecodeAt ["answers", "tone", "choice"] (← ask (answering
+      "{\"tone\":{\"type\":\"choice\",\"choice\":\"furious\",\"confidence\":0.9,\"probabilities\":{\"angry\":0.1,\"calm\":0.8,\"excited\":0.1}}}") toneOnly))
+  check "typed: a missing option probability is a decode error"
+    (isDecodeAt ["answers", "tone", "probabilities"] (← ask (answering
+      "{\"tone\":{\"type\":\"choice\",\"choice\":\"calm\",\"confidence\":0.9,\"probabilities\":{\"angry\":0.1,\"calm\":0.9}}}") toneOnly))
+  check "typed: an extra option probability is a decode error"
+    (isDecodeAt ["answers", "tone", "probabilities"] (← ask (answering
+      "{\"tone\":{\"type\":\"choice\",\"choice\":\"calm\",\"confidence\":0.9,\"probabilities\":{\"angry\":0.1,\"calm\":0.8,\"excited\":0.05,\"bored\":0.05}}}") toneOnly))
+  check "typed: a missing answer is a decode error"
+    (isDecodeAt ["answers", "tone"] (← ask (answering "{}") toneOnly))
+  check "typed: the wrong answer type is a decode error"
+    (isDecodeAt ["answers", "tone", "type"] (← ask (answering
+      "{\"tone\":{\"type\":\"noul\",\"noul\":0.5}}") toneOnly))
+  let urgencyOnly := questions! { "urgency" := urgencyQ }
+  check "typed: score levels must match the scale"
+    (isDecodeAt ["answers", "urgency", "probabilities"] (← ask (answering
+      "{\"urgency\":{\"type\":\"score\",\"score\":1,\"confidence\":0.5,\"probabilities\":{\"0\":0.5,\"1\":0.5}}}") urgencyOnly))
+  check "typed: an extra score level is a decode error"
+    (isDecodeAt ["answers", "urgency", "probabilities"] (← ask (answering
+      "{\"urgency\":{\"type\":\"score\",\"score\":1,\"confidence\":0.5,\"probabilities\":{\"0\":0.25,\"1\":0.25,\"2\":0.25,\"3\":0.25}}}") urgencyOnly))
+  let refundOnly := questions! { refund := refundQ }
+  check "typed: a noul outside [0, 1] is a decode error"
+    (isDecodeAt ["answers", "refund", "noul"] (← ask (answering
+      "{\"refund\":{\"type\":\"noul\",\"noul\":1.5}}") refundOnly))
+  match ← ask (answering "{\"refund\":{\"type\":\"noul\",\"noul\":0.9},\"other\":{\"type\":\"noul\",\"noul\":0.1}}") refundOnly with
+  | .ok r => check "typed: noul decodes, unasked answers are ignored" (approx (r.get "refund").noul 0.9)
+  | .error e => check "typed: noul decodes" false (toString e)
+  check "typed: HTTP errors pass through"
+    ((← ask (Transport.mock fun _ _ => (422, "{\"detail\":[]}")) refundOnly).toOption.isNone)
+  -- decodeAnswers on the bare `answers` object
+  let answersJson ← IO.ofExcept ((← fixtureJson "response.json").getObjVal? "answers")
+  match decodeAnswers [("urgency", .score 3), ("tone", .choice ["angry", "calm", "excited"])] answersJson with
+  | .ok as => check "typed: decodeAnswers" ((as.get "tone").choice.val == "calm")
+  | .error e => check "typed: decodeAnswers" false (toString e)
+  check "typed: decodeAnswers mismatch"
+    (isDecodeAt ["tone", "choice"] (decodeAnswers [("tone", .choice ["yes", "no"])] answersJson))
+  -- wire form of the questions
+  check "typed: bare noul has no criteria" (refundQ.toRaw == .noul "Does the message ask for a refund?" none)
+  check "typed: noul criteria"
+    ((Q.noul "q" (onTrue := some "yes")).toRaw == .noul "q" (some ("yes", .null)))
+  check "typed: choice without descriptions sends nulls"
+    ((Q.choice ["a", "b"] "q").toRaw == .choice "q" [("a", .null), ("b", .null)])
+  -- runtime constructors
+  check "typed: choice? accepts a valid list" (Q.choice? ["a", "b"] "q").toOption.isSome
+  let isInvariant {α : Type} : Except Error α → Bool
+    | .error (.invariant _) => true
+    | _ => false
+  check "typed: choice? rejects no options" (isInvariant (Q.choice? [] "q"))
+  check "typed: choice? rejects duplicates" (isInvariant (Q.choice? ["a", "b", "a"] "q"))
+  check "typed: choice? accepts 255 options"
+    (Q.choice? ((List.range 255).map toString) "q").toOption.isSome
+  check "typed: choice? rejects 256 options"
+    (isInvariant (Q.choice? ((List.range 256).map toString) "q"))
+  check "typed: score? accepts 10 levels"
+    (Q.score? ((Array.range 10).map toString) "q").toOption.isSome
+  check "typed: score? rejects 0 and 11 levels"
+    (isInvariant (Q.score? #[] "q") && isInvariant (Q.score? ((Array.range 11).map toString) "q"))
+  -- question sets assembled at runtime
+  match Q.choice? ["x", "y"] "Which?" with
+  | .error e => check "typed: runtime question builds" false (toString e)
+  | .ok q =>
+    let ⟨ss, qs⟩ := Questions.ofList [("pick", ⟨_, q⟩), ("refund", ⟨_, refundQ⟩)]
+    check "typed: ofList index" (ss == [("pick", .choice ["x", "y"]), ("refund", .noul)])
+    check "typed: ofList wire form" (qs.toRaw.map Prod.fst == ["pick", "refund"])
+
 def main : IO UInt32 := do
   let tests : TestM Unit := do
     rawTests
     errorTests
     transportTests
     curlTests
+    typedTests
   let ((), t) ← tests.run {}
   IO.println s!"laguz tests: {t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1

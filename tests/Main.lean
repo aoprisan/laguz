@@ -120,10 +120,73 @@ def errorTests : TestM Unit := do
   check "error: 422 with an odd shape falls back"
     (Error.ofHttp 422 "{\"detail\":[1]}" == .http 422 "{\"detail\":[1]}")
 
+/-! ## M2: transport -/
+
+def secretKey := "sk-test-DO-NOT-LEAK-1234567890"
+
+def transportTests : TestM Unit := do
+  let headers := [("Authorization", s!"Bearer {secretKey}"), ("Content-Type", "application/json")]
+  -- the key reaches curl through the stdin config and nowhere else
+  check "transport: argv has no key"
+    (Transport.curlArgs.all fun a => (a.splitOn secretKey).length == 1)
+  check "transport: argv has no URL, header or body"
+    (Transport.curlArgs == #["-q", "-sS", "-K", "-"])
+  match Transport.curlConfig "https://api.example/v1/systemone" headers (some "{\"a\":\"b\\n\"}") 7 with
+  | .error e => check "transport: config builds" false (toString e)
+  | .ok cfg =>
+    let has (needle : String) : Bool := (cfg.splitOn needle).length > 1
+    check "transport: config carries the key" (has s!"header = \"Authorization: Bearer {secretKey}\"")
+    check "transport: config url" (has "url = \"https://api.example/v1/systemone\"")
+    check "transport: config timeout" (has "max-time = 7")
+    check "transport: config POST" (has "request = \"POST\"")
+    check "transport: config body is escaped"
+      (has "data-binary = \"{\\\"a\\\":\\\"b\\\\n\\\"}\"") cfg
+    check "transport: config asks for the status" (has "write-out = \"\\n%{http_code}\"")
+  match Transport.curlConfig "u" headers none 30 with
+  | .ok cfg =>
+    check "transport: GET has no body"
+      ((cfg.splitOn "request = \"GET\"").length > 1 && (cfg.splitOn "data-binary").length == 1)
+  | .error e => check "transport: GET config builds" false (toString e)
+  match Transport.curlConfig "u" [("X-Evil", "a\r\nInjected: 1")] none 30 with
+  | .error (.invariant _) => check "transport: header injection rejected" true
+  | _ => check "transport: header injection rejected" false
+  -- status parsing
+  check "transport: status split" ((Transport.parseCurlOutput "{}\n200").toOption == some (200, "{}"))
+  check "transport: body keeps its newlines"
+    ((Transport.parseCurlOutput "a\nb\n\n500").toOption == some (500, "a\nb\n"))
+  check "transport: missing status"
+    (match Transport.parseCurlOutput "oops" with | .error (.transport _) => true | _ => false)
+  -- a missing binary is a transport error, and the message does not echo the key
+  match ← (Transport.curl (bin := "laguz-no-such-curl")).post "http://127.0.0.1:1/" headers "{}" with
+  | .error (.transport msg) =>
+    check "transport: missing curl" ((msg.splitOn "laguz-no-such-curl").length > 1)
+    check "transport: missing curl message has no key" ((msg.splitOn secretKey).length == 1)
+  | _ => check "transport: missing curl is Error.transport" false
+  -- mock
+  let m := Transport.mock fun url body => (201, s!"{url}|{body}")
+  check "transport: mock post" ((← m.post "u" [] "b").toOption == some (201, "u|b"))
+  check "transport: mock get" ((← m.get "u" []).toOption == some (201, "u|"))
+
+/-- Needs a real `curl` on PATH but no network: reads a local file through the stdin config. -/
+def curlTests : TestM Unit := do
+  let cwd ← IO.currentDir
+  let url := s!"file://{cwd}/tests/fixtures/error-400.json"
+  match ← (Transport.curl (timeoutS := 5)).get url [("Authorization", s!"Bearer {secretKey}")] with
+  | .ok (status, body) =>
+    check "curl: file URL has no HTTP status" (status == 0)
+    check "curl: body comes back intact" (body == (← fixture "error-400.json"))
+  | .error e => check "curl: local read works" false (toString e)
+  match ← (Transport.curl (timeoutS := 5)).post "http://127.0.0.1:1/" [] "{}" with
+  | .error (.transport msg) =>
+    check "curl: connection failure is Error.transport" ((msg.splitOn "curl exited").length > 1) msg
+  | _ => check "curl: connection failure is Error.transport" false
+
 def main : IO UInt32 := do
   let tests : TestM Unit := do
     rawTests
     errorTests
+    transportTests
+    curlTests
   let ((), t) ← tests.run {}
   IO.println s!"laguz tests: {t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1

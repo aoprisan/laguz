@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/aoprisan/laguz/actions/workflows/ci.yml/badge.svg)](https://github.com/aoprisan/laguz/actions/workflows/ci.yml)
 [![Lean](https://img.shields.io/badge/Lean-v4.37.0-blue)](lean-toolchain)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](#license)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 A Lean 4 client for [TypeSafe](https://typesafe.ai)'s System One API and its model, **Jev**.
 
@@ -66,4 +66,4 @@ Requires `elan`. The HTTP transport shells out to `curl` (see `docs/design.md`, 
 
 ## License
 
-Apache-2.0
+[Apache-2.0](LICENSE)

@@ -1,0 +1,4 @@
+{ "detail": [ { "loc": ["body", "questions", "tone", "criteria"], "msg": "Field required",
+                "type": "missing", "input": { "type": "choice", "instructions": "x" } },
+              { "loc": ["body", "model"], "msg": "Input should be a valid string",
+                "type": "string_type", "input": 3, "ctx": { "expected": "string" } } ] }

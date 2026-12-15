@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs elan and the toolchain pinned in lean-toolchain. The build itself runs through just.
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          use-github-cache: false
+      - uses: extractions/setup-just@v2
+      # Offline only: `just live` needs TYPESAFE_API_KEY and must never run here.
+      - run: just check
